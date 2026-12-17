@@ -1,0 +1,9 @@
+---
+apiVersion: metallb.io/v1beta1
+kind: BFDProfile
+metadata:
+  name: bfdprofile
+  namespace: metallb-system
+spec:
+  detectMultiplier: 3
+  echoMode: false

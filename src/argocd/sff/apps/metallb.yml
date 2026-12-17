@@ -1,0 +1,61 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: metallb
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+    argocd.argoproj.io/manifest-generate-paths: .
+spec:
+  sources:
+    - repoURL: https://github.com/example/homelab
+      path: src/argocd/sff/resources/metallb
+      targetRevision: main
+    - repoURL: https://metallb.github.io/metallb
+      chart: metallb
+      targetRevision: 0.16.1
+      helm:
+        releaseName: metallb
+        valuesObject:
+          speaker:
+            ignoreExcludeLB: true
+          prometheus:
+            serviceMonitor:
+              enabled: true
+            rbacPrometheus: false
+            # Prometheus Operator alertmanager alerts
+            prometheusRule:
+              # enable alertmanager alerts
+              enabled: true
+  destination:
+    namespace: metallb-system
+    server: 'https://kubernetes.default.svc'
+  project: default
+  ignoreDifferences:
+    - group: "apiextensions.k8s.io"
+      kind: CustomResourceDefinition
+      name: bgppeers.metallb.io
+      jsonPointers:
+        - /spec/conversion/webhook/clientConfig/caBundle
+    - group: "apiextensions.k8s.io"
+      kind: CustomResourceDefinition
+      name: addresspools.metallb.io
+      jsonPointers:
+        - /spec/conversion/webhook/clientConfig/caBundle
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+    syncOptions:
+      - ServerSideApply=true
+      - CreateNamespace=true
+      - RespectIgnoreDifferences=true
+    managedNamespaceMetadata:
+      labels:
+        # PodSecurity: Non-default capabilities (containers "speaker", "frr" must not include "NET_ADMIN", "NET_RAW", "SYS_ADMIN" in  securityContext.capabilities.add), host namespaces (hostNetwork=true), hostPort (containers "speaker", "frr-metrics" use hostPorts 7472, 7473, 7946)
+        pod-security.kubernetes.io/enforce: privileged
+        pod-security.kubernetes.io/audit: privileged
+        pod-security.kubernetes.io/warn: privileged

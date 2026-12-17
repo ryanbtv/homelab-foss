@@ -1,0 +1,87 @@
+# Base name. Defaults derive from it:
+#   Cluster        <name>-cnpg
+#   ObjectStore    s3-<name>
+#   Role secret    pgo-<role>-user
+#   Backup         <name>-cnpg-backup
+name: ""
+
+# Set metadata.namespace on every object. Leave empty to inherit the
+# Argo CD destination namespace.
+namespace: ""
+
+cluster:
+  # Override the Cluster name. Default: <name>-cnpg.
+  name: ""
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.5
+  instances: 2
+  # Add the cnpg.io/skipEmptyWalArchiveCheck annotation.
+  skipEmptyWalArchiveCheck: true
+  monitoring:
+    enablePodMonitor: true # DB-level metrics: WAL volume, replication slot lag, backends
+  storage:
+    storageClass: local-path
+    size: 5Gi
+  postgresql:
+    parameters:
+      max_slot_wal_keep_size: "2GB"
+    pg_hba:
+      - "host all all all md5"
+  # Verbatim spec.bootstrap. Used only when recovery.enabled is false.
+  # Example: { initdb: { database: app, owner: app, secret: { name: pgo-app-user } } }
+  bootstrap: {}
+
+# Managed roles. Each entry renders a Cluster managed role and a
+# pgo-<name>-user basic-auth ExternalSecret. Defaults: ensure present,
+# login true, superuser true. Any other key passes through to the role spec.
+# Optional per-role passwordGenerator: { name, syncWave, spec } renders a
+# dedicated Password generator instead of the shared one.
+roles: []
+#  - name: app
+#    superuser: false
+#    createdb: true
+
+# Shared Password generator that role secrets use when a role has no
+# passwordGenerator of its own.
+passwordGenerator:
+  create: true
+  name: pgo-user-password
+  syncWave: "-25"
+  spec:
+    symbols: 0
+
+# ExternalSecret pgo-s3-creds with the S3 keys from Key Vault (k8s-garage-cnpg-keyid/-keysecret).
+s3Credentials:
+  create: true
+
+# Database objects. Each entry needs name and owner. Any other key
+# (for example databaseReclaimPolicy) passes through to the spec.
+databases: []
+#  - name: app
+#    owner: app
+
+backup:
+  # Render the ObjectStore, the WAL-archiver plugin, externalClusters, and the
+  # ScheduledBackup.
+  enabled: true
+  # Override the ObjectStore name. Default: s3-<name>.
+  objectStoreName: ""
+  # Barman serverName for both archive and recovery. Empty means the
+  # Cluster name.
+  serverName: ""
+  destinationPath: s3://cnpg-backups
+  endpointURL: https://s3.example.com
+  retentionPolicy: "7d"
+  # Six fields, seconds first.
+  schedule: "0 0 * * * *"
+  # Extra ScheduledBackup spec keys, for example { immediate: true }.
+  scheduledBackupExtraSpec: {}
+
+recovery:
+  # Bootstrap the Cluster with recovery from the ObjectStore.
+  enabled: true
+  # Optional spec.bootstrap.recovery.recoveryTarget.
+  recoveryTarget: {}
+  # Barman serverName to restore from. Empty means backup.serverName. Set it
+  # with a new backup.serverName to restore from one archive path and archive
+  # to a fresh one.
+  serverName: ""

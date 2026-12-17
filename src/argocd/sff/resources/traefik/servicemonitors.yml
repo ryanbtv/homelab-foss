@@ -1,0 +1,15 @@
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: traefik-sm
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  jobLabel: serviceMonitor/sff/sff/traefik
+  selector:
+    matchLabels:
+      example.com/app: traefik
+  endpoints:
+  - port: metrics
+    interval: 15s

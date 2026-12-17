@@ -1,0 +1,8 @@
+# Filled-in copies of the bootstrap templates. Never commit these.
+bootstrap/external-secrets-azure-sp.yml
+bootstrap/argocd-repo.yml
+external-secrets-azure-sp.yml
+argocd-repo.yml
+*.pem
+*.key
+.env

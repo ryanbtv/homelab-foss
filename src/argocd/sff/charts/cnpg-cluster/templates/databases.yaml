@@ -1,0 +1,21 @@
+{{- $clusterName := include "cnpg.clusterName" . }}
+{{- range .Values.databases }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  {{- /* A Kubernetes name may not hold "_", but a Postgres database name may, so the
+       object name swaps "_" for "-" and spec.name keeps the database name as given. */}}
+  name: {{ required "databases[].name is required" .name | replace "_" "-" }}
+  {{- include "cnpg.namespace" $ }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-10" # Run after everything else
+spec:
+  name: {{ .name }}
+  owner: {{ required "databases[].owner is required" .owner }}
+  cluster:
+    name: {{ $clusterName }}
+  {{- with omit . "name" "owner" }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+{{- end }}

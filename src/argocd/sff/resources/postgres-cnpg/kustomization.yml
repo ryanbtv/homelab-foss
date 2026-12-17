@@ -1,0 +1,7 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  # Barman Cloud plugin: WAL archiving and base backups to S3 for every CNPG
+  # cluster. It must run in the operator namespace (cnpg-system).
+  - https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.13.0/manifest.yaml

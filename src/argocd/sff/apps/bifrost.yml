@@ -1,0 +1,531 @@
+---
+# Bifrost (https://github.com/maximhq/bifrost): an OpenAI-compatible LLM
+# gateway and MCP gateway. One endpoint, llm.sff.k8s.example.com, fronts local
+# models on a GPU host, GitHub Copilot models, and a set of MCP servers. Clients
+# authenticate with Bifrost virtual keys; every upstream credential stays in
+# the cluster. Read resources/bifrost/README.md before you change this file.
+#
+# Four sources:
+#   1. resources/bifrost       ExternalSecrets, IngressRoute, PDB, scrape
+#   2. resources/bifrost-mcp   in-cluster MCP backends served on /mcp
+#   3. charts/cnpg-cluster     Postgres (config store + request logs)
+#   4. the upstream chart      Bifrost itself; config.json comes from these values
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: bifrost
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "40" # Depends on external-secrets, postgres-cnpg, traefik
+    argocd.argoproj.io/manifest-generate-paths: .
+spec:
+  sources:
+    - repoURL: https://github.com/example/homelab
+      path: src/argocd/sff/resources/bifrost
+      targetRevision: main
+    # MCP backends that Bifrost serves on its MCP gateway (README there).
+    - repoURL: https://github.com/example/homelab
+      path: src/argocd/sff/resources/bifrost-mcp
+      targetRevision: main
+    - repoURL: https://github.com/example/homelab
+      path: src/argocd/sff/charts/cnpg-cluster
+      targetRevision: main
+      helm:
+        releaseName: bifrost-cnpg
+        valueFiles:
+          - values/bifrost.yaml
+    - repoURL: https://maximhq.github.io/bifrost/helm-charts
+      chart: bifrost
+      targetRevision: 2.1.52
+      helm:
+        releaseName: bifrost
+        valuesObject:
+          image:
+            tag: v2.6.0 # Ahead of chart appVersion (2.4.0)
+          # Three replicas on three nodes, all on the shared Postgres config
+          # store. Upstream does not support this for OSS: each node holds its
+          # config in memory and reads it from config.json and the database
+          # only at startup. It works here because every setting comes from
+          # git and any change rolls all pods. Read resources/bifrost/README.md
+          # before you change anything in the Bifrost UI or API.
+          replicaCount: 3
+          # One new pod at a time, and no pod leaves before its replacement is
+          # ready. Startup reconciles config.json into the database without a
+          # cross-node lock, so pods must not start in parallel on a change.
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxSurge: 1
+              maxUnavailable: 0
+          # One replica per node. The five workers alone cover three pods, one
+          # surge pod, and one drained node.
+          affinity:
+            podAntiAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - topologyKey: kubernetes.io/hostname
+                  labelSelector:
+                    matchLabels:
+                      app.kubernetes.io/name: bifrost
+                      app.kubernetes.io/instance: bifrost
+                      app.kubernetes.io/component: server
+          # On SIGTERM, Bifrost stops accepting connections and waits for open
+          # streams to finish (fasthttp Server.Shutdown), so this period is the
+          # drain limit. The chart default of 60 s cut off long local-model
+          # generations (10+ minutes is normal for a large reasoning run). It
+          # includes the chart's 15 s preStop sleep. A pod exits as soon as its
+          # streams end.
+          terminationGracePeriodSeconds: 600
+          env:
+            - name: BIFROST_OPENCODE_VIRTUAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bifrost-virtual-keys
+                  key: opencode
+            - name: BIFROST_OPENCODE_MEM_VIRTUAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bifrost-virtual-keys
+                  key: opencode-mem
+            # A narrow key for a GitHub Actions job (Renovate changelog review).
+            # Key Vault secret bifrost-gha-renovate-review-virtual-key must exist
+            # before sync.
+            - name: BIFROST_GHA_RENOVATE_REVIEW_VIRTUAL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bifrost-virtual-keys
+                  key: gha-renovate-review
+            - name: GITHUB_COPILOT_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: bifrost-github-copilot
+                  key: token
+            # MCP gateway client headers (resources/bifrost-mcp). Each value is
+            # the whole header value.
+            - name: BIFROST_MCP_BACKEND_AUTHORIZATION
+              valueFrom:
+                secretKeyRef:
+                  name: bifrost-mcp-http-token
+                  key: authorization
+            - name: BIFROST_ADMIN_MCP_AUTHORIZATION
+              valueFrom:
+                secretKeyRef:
+                  name: bifrost-mcp-headers
+                  key: bifrost
+            - name: CONTEXT7_MCP_AUTHORIZATION
+              valueFrom:
+                secretKeyRef:
+                  name: bifrost-mcp-headers
+                  key: context7
+          # Memory request at the observed p95 working set (~760 MiB; p50
+          # ~550 MiB over 7 days), so the scheduler places three pods on what
+          # they use rather than 256Mi. With three replicas, one OOM kill no
+          # longer stops service.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 768Mi
+            limits:
+              memory: 1Gi
+
+          # Each store opens its own runtime pool. Unset, each pool defaults to
+          # 50 open connections, so three pods (four during a rollout) could
+          # request far more than bifrost-cnpg's max_connections of 100. The
+          # observed peak was 19 backends for one pod at about 1 req/s. Each pod
+          # gets 16 pooled connections plus a few short-lived migration and
+          # advisory-lock sessions.
+          storage:
+            mode: postgres
+            configStore:
+              enabled: true
+              maxOpenConns: 8
+              maxIdleConns: 2
+            logsStore:
+              enabled: true
+              maxOpenConns: 8
+              maxIdleConns: 2
+          postgresql:
+            enabled: false
+            external:
+              enabled: true
+              host: bifrost-cnpg-rw.bifrost.svc.cluster.local
+              port: 5432
+              user: bifrost
+              database: bifrost
+              sslMode: require
+              existingSecret: pgo-bifrost-user
+              passwordKey: password
+
+          bifrost:
+            logLevel: info
+            logStyle: json
+            encryptionKeySecret:
+              name: bifrost-encryption-key
+              key: encryption-key
+            client:
+              allowedOrigins:
+                - https://llm.sff.k8s.example.com
+              enableLogging: true
+              enforceAuthOnInference: true
+              logRetentionDays: 30
+              # Public base URL. POST /v1/mcp (Bifrost's own API as MCP tools)
+              # returns 503 until this is set. /v1/mcp uses the /api auth chain,
+              # so it needs the admin credentials, not a virtual key.
+              bifrostUrl: https://llm.sff.k8s.example.com
+              # Prometheus scrapes without credentials (resources/bifrost/servicemonitors.yml).
+              whitelistedRoutes:
+                - /metrics
+              # MCP gateway tools are served on /mcp only. Without this, Bifrost
+              # injects every allowed MCP tool into each chat request a virtual
+              # key with mcp_configs sends.
+              mcpDisableAutoToolInject: true
+              compat:
+                # Send a chat request through the Responses API when the
+                # model datasheet row (looked up by bare model name) lists
+                # responses but not chat. Uses the default upstream datasheet.
+                # Models without a row (gpu01) are never converted.
+                convertChatToResponses: true
+            framework:
+              pricing:
+                # Re-read each provider's /v1/models every 5 minutes, so models
+                # added or removed on gpu01 show up without a config change.
+                liveModelsSyncInterval: 300
+            governance:
+              authConfig:
+                isEnabled: true # Dashboard login
+                # Inference uses virtual keys as a plain Bearer token, not the
+                # dashboard Basic auth. enforceAuthOnInference still requires one.
+                disableAuthOnInference: true
+                existingSecret: bifrost-admin
+                usernameKey: username
+                passwordKey: password
+              virtualKeys:
+                - id: opencode
+                  name: opencode
+                  value: env.BIFROST_OPENCODE_VIRTUAL_KEY
+                  is_active: true
+                  provider_configs:
+                    - provider: gpu01
+                      allowed_models: ["*"]
+                      key_ids: ["*"]
+                    - provider: github-copilot
+                      allowed_models: ["*"]
+                      key_ids: ["*"]
+                  # MCP gateway access (/mcp, /mcp/<slug>). Deny by default per
+                  # client; list each client the key may use. Code Mode
+                  # discovery (listToolFiles, readToolFile, getToolDocs) shows
+                  # only what this grant allows.
+                  mcp_configs:
+                    - mcp_client_name: azure
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: bifrost
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: context7
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: github
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: kubernetes
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: markitdown
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: mslearn
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: siderolabs
+                      tools_to_execute: ["*"]
+                    - mcp_client_name: sosumi
+                      tools_to_execute: ["*"]
+                # Dedicated embeddings key for opencode-mem (a memory plugin for
+                # OpenCode), limited to one embedding model on the GPU host.
+                # Content logging is on: embedding input texts appear in request
+                # logs (Postgres logsStore, logRetentionDays 30, and the S3 base
+                # backups). Set disable_content_logging: true to keep them out.
+                # Provider-level store_raw_request_response stays false, so raw
+                # payloads stay empty, same as chat rows.
+                - id: opencode-mem
+                  name: opencode-mem
+                  value: env.BIFROST_OPENCODE_MEM_VIRTUAL_KEY
+                  is_active: true
+                  allow_all_providers: false
+                  disable_content_logging: false
+                  provider_configs:
+                    - provider: gpu01-embeddings
+                      allowed_models: ["text-embedding-qwen3-embedding-8b"]
+                      key_ids: ["*"]
+                # GitHub Actions: Renovate changelog review. Chat only, local
+                # (gpu01) and Copilot models only, no MCP access. The workflow
+                # reads it from Key Vault secret
+                # bifrost-gha-renovate-review-virtual-key.
+                - id: gha-renovate-review
+                  name: gha-renovate-review
+                  value: env.BIFROST_GHA_RENOVATE_REVIEW_VIRTUAL_KEY
+                  is_active: true
+                  provider_configs:
+                    - provider: gpu01
+                      allowed_models: ["*"]
+                      key_ids: ["*"]
+                    - provider: github-copilot
+                      allowed_models: ["*"]
+                      key_ids: ["*"]
+
+            # MCP gateway: every MCP server the coding agent uses, served on one
+            # relay. The client (OpenCode) connects only to
+            # https://llm.sff.k8s.example.com/mcp with the opencode virtual key,
+            # so no MCP credential lives on a workstation.
+            #
+            # Code Mode: every client sets isCodeModeClient, so /mcp serves four
+            # meta-tools (listToolFiles, readToolFile, getToolDocs,
+            # executeToolCode) instead of ~1,050 tool definitions. The model
+            # reads .pyi stubs and runs Starlark that calls <client>.<tool>().
+            # serverTypeOnSlug "disabled" keeps each client's own
+            # /mcp/<slug> on direct tools, named <client>-<tool> (Bifrost always
+            # prefixes; no setting turns it off), for debugging and as a fallback.
+            #
+            # Client names are Starlark identifiers: no hyphens.
+            mcp:
+              enabled: true
+              # The chart always renders mcp.tool_manager_config, and Bifrost
+              # v2.6.0 copies its disable_auto_tool_inject over
+              # client.mcp_disable_auto_tool_inject (lib/config.go
+              # applyToolManagerToClientConfig). Without this, the opencode key's
+              # mcp_configs inject MCP tools (and any client system message) into
+              # every chat request, and some local servers reject a second
+              # system message.
+              toolManagerConfig:
+                disableAutoToolInject: true
+                # One .pyi stub per tool: the bifrost client alone has ~500 tools.
+                codeModeBindingLevel: tool
+                # Bounds a whole executeToolCode script, not only one call
+                # (core/mcp/codemode/starlark/executecode.go). The 30 s default
+                # cuts off long-running tools (large Azure or Kubernetes queries).
+                toolExecutionTimeout: "300s"
+              clientConfigs:
+                # --- In-cluster backends (resources/bifrost-mcp) -------------
+                # Each one needs the generated bifrost-mcp-http-token bearer.
+
+                # Azure MCP 3.0.1 in HTTP mode, as the azure-mcp service
+                # principal. Every tool namespace.
+                - name: azure
+                  connectionType: http
+                  httpConfig:
+                    url: http://mcp-azure.bifrost.svc.cluster.local:8080/
+                  authType: headers
+                  headers:
+                    Authorization: env.BIFROST_MCP_BACKEND_AUTHORIZATION
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: azure
+                  toolsToExecute: ["*"]
+
+                # kubernetes-mcp-server, ServiceAccount mcp-kubernetes.
+                - name: kubernetes
+                  connectionType: http
+                  httpConfig:
+                    url: http://mcp-kubernetes.bifrost.svc.cluster.local:8080/mcp
+                  authType: headers
+                  headers:
+                    Authorization: env.BIFROST_MCP_BACKEND_AUTHORIZATION
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: kubernetes
+                  toolsToExecute: ["*"]
+
+                # markitdown-mcp 0.0.1a8.
+                - name: markitdown
+                  connectionType: http
+                  httpConfig:
+                    url: http://mcp-markitdown.bifrost.svc.cluster.local:8080/mcp
+                  authType: headers
+                  headers:
+                    Authorization: env.BIFROST_MCP_BACKEND_AUTHORIZATION
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: markitdown
+                  toolsToExecute: ["*"]
+
+                # Bifrost's own management API (POST /v1/mcp, one tool per
+                # OpenAPI operation) through the gateway, as the dashboard admin.
+                # The client connects to this same pod; until the listener is
+                # up, the connection check retries every 10 s.
+                - name: bifrost
+                  connectionType: http
+                  httpConfig:
+                    url: http://127.0.0.1:8080/v1/mcp
+                  authType: headers
+                  headers:
+                    Authorization: env.BIFROST_ADMIN_MCP_AUTHORIZATION
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: bifrost
+                  toolsToExecute: ["*"]
+
+                # --- Public remote servers -------------------------------------
+                # The GitHub client is not declared here: it was created in the
+                # Bifrost UI with a GitHub OAuth app, and its OAuth link lives
+                # only in the Bifrost database. The opencode virtual key below
+                # still grants it by name.
+
+                # Context7 hosted server (resolve-library-id, query-docs). It
+                # replaces @upstash/context7-mcp 1.0.31, whose get-library-docs
+                # is now query-docs.
+                - name: context7
+                  connectionType: http
+                  httpConfig:
+                    url: https://mcp.context7.com/mcp
+                  authType: headers
+                  headers:
+                    Authorization: env.CONTEXT7_MCP_AUTHORIZATION
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: context7
+                  toolsToExecute: ["*"]
+
+                # Microsoft Learn MCP (https://learn.microsoft.com/api/mcp).
+                # Official hosted server: streamable HTTP, no auth, GA since
+                # 2025-11. Tools are dynamic; the current set is
+                # microsoft_docs_search, microsoft_docs_fetch, and
+                # microsoft_code_sample_search.
+                - name: mslearn
+                  connectionType: http
+                  httpConfig:
+                    url: https://learn.microsoft.com/api/mcp
+                  authType: none
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: mslearn
+                  toolsToExecute: ["*"]
+
+                # sosumi.ai Apple documentation MCP (https://sosumi.ai/mcp).
+                # Serves Apple Developer documentation, the Human Interface
+                # Guidelines, WWDC session transcripts, and external Swift-DocC
+                # sites as Markdown. Streamable HTTP, no auth. Tools:
+                # searchAppleDocumentation, fetchAppleDocumentation,
+                # fetchExternalDocumentation, fetchAppleVideoTranscript.
+                - name: sosumi
+                  connectionType: http
+                  httpConfig:
+                    url: https://sosumi.ai/mcp
+                  authType: none
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: sosumi
+                  toolsToExecute: ["*"]
+
+                # Talos and Omni documentation.
+                - name: siderolabs
+                  connectionType: http
+                  httpConfig:
+                    url: https://docs.siderolabs.com/mcp
+                  authType: none
+                  isCodeModeClient: true
+                  serverTypeOnSlug: disabled
+                  endpointSlug: siderolabs
+                  toolsToExecute: ["*"]
+
+            # gpu01: a local GPU host running an OpenAI-compatible proxy in front
+            # of llama.cpp / vLLM. Custom provider so the model prefix is
+            # gpu01/<model>. models ["*"] makes Bifrost list and
+            # allow whatever upstream /v1/models returns; [] would deny all.
+            # base_url has no /v1: Bifrost appends /v1/... itself.
+            providers:
+              gpu01:
+                keys:
+                  - name: gpu01
+                    value: dummy # Upstream has no auth
+                    models: ["*"]
+                    weight: 1
+                network_config:
+                  base_url: http://gpu01.lan.example.com:4000
+                  allow_private_network: true
+                  default_request_timeout_in_seconds: 1800 # long local reasoning generations exceed 600 s
+                  stream_idle_timeout_in_seconds: 300
+                custom_provider_config:
+                  base_provider_type: openai
+
+              # Dedicated llama.cpp endpoint, independent of the chat proxy on :4000.
+              gpu01-embeddings:
+                keys:
+                  - name: gpu01-embeddings
+                    value: dummy # No upstream API key. The host firewall filters source IPs.
+                    models: ["text-embedding-qwen3-embedding-8b"]
+                    weight: 1
+                network_config:
+                  base_url: http://gpu01.lan.example.com:8001
+                  allow_private_network: true
+                  default_request_timeout_in_seconds: 8
+                  max_retries: 0
+                custom_provider_config:
+                  base_provider_type: openai
+                  allowed_requests:
+                    embedding: true
+                    list_models: false
+                store_raw_request_response: false
+                send_back_raw_request: false
+                send_back_raw_response: false
+
+              # Native GitHub Copilot provider. The key is a GitHub OAuth token
+              # (ghu_...) from a device-flow sign-in, the same flow as Bifrost's
+              # "Sign in with GitHub" button. Bifrost exchanges it for
+              # short-lived Copilot tokens and takes the API host from the
+              # exchange, so no base_url. Model prefix is github-copilot/<model>.
+              # Declared here rather than in the UI: when a provider changes,
+              # config.json wins and DB-only keys are dropped.
+              github-copilot:
+                keys:
+                  - name: github-copilot
+                    value: env.GITHUB_COPILOT_API_KEY
+                    models: ["*"]
+                    weight: 1
+
+            plugins:
+              # Prometheus metrics on :8080/metrics, scraped through ServiceMonitor bifrost.
+              telemetry:
+                enabled: true
+              logging:
+                enabled: true
+              governance:
+                enabled: true
+              # GenAI traces over OTLP: enable and point collector_url at your
+              # collector (OpenTelemetry Collector, Tempo, Jaeger,
+              # VictoriaTraces). trace_type genai_extension adds the GenAI
+              # semantic-convention attributes (model, tokens, cost).
+              otel:
+                enabled: false
+                # config:
+                #   service_name: bifrost
+                #   protocol: http
+                #   collector_url: http://otel-collector.observability.svc.cluster.local:4318/v1/traces
+                #   trace_type: genai_extension
+                #   metrics_enabled: false # Prometheus scrape covers metrics
+  destination:
+    namespace: bifrost
+    server: "https://kubernetes.default.svc"
+  project: default
+  # Diff only. spec.bootstrap acts only when the Cluster is created, and CNPG
+  # adds defaults to it on the live object (initdb database/owner, or
+  # recovery.database/owner), which would otherwise show as a permanent diff.
+  #
+  # Do not add the RespectIgnoreDifferences=true sync option. With it, Argo CD
+  # merges live state into the apply target of each custom resource. The
+  # global ExternalSecret jq rules on .spec.data[] (argocd.yml configs.cm)
+  # then make it apply the LIVE spec.data list. A new key is silently
+  # dropped, the pod fails with CreateContainerConfigError, and the sync
+  # fails. This broke this app twice before the rule was written down.
+  # Upstream: argoproj/argo-cd#27480, argoproj/argo-cd#30674. v3.4.5+ does
+  # not fix it while git sets the ignored fields.
+  ignoreDifferences:
+    - group: postgresql.cnpg.io
+      kind: Cluster
+      name: bifrost-cnpg
+      jsonPointers:
+        - /spec/bootstrap
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 5s
+        maxDuration: 5m0s
+        factor: 2
+    syncOptions:
+      - CreateNamespace=true
