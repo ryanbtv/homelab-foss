@@ -1,0 +1,187 @@
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+    argocd.argoproj.io/manifest-generate-paths: .
+spec:
+  sources:
+    - path: src/argocd/sff/resources/argocd
+      repoURL: https://github.com/example/homelab
+      targetRevision: main
+    - repoURL: ghcr.io/argoproj/argo-helm
+      chart: argo-cd
+      targetRevision: 9.5.12
+      helm:
+        releaseName: argocd
+        valuesObject:
+          fullnameOverride: argocd
+          ## Globally shared configuration
+          global:
+            # -- Default domain used by all components
+            ## Used for ingresses, certificates, SSO, notifications, etc.
+            domain: cd.sff.k8s.example.com
+          configs:
+            cm:
+              url: https://cd.sff.k8s.example.com # Replace with the external base URL of your Argo CD
+              dex.config: |
+                connectors:
+                # GitHub example
+                - type: github
+                  id: github
+                  name: GitHub
+                  config:
+                    clientID: $oidc.github.clientId
+                    clientSecret: $oidc.github.clientSecret
+                  orgs:
+                  - name: example-org
+              kustomize.buildOptions: --enable-helm
+              resource.customizations.health.argoproj.io_Application: |
+                hs = {}
+                hs.status = "Progressing"
+                hs.message = ""
+                if obj.status ~= nil then
+                  if obj.status.health ~= nil then
+                    hs.status = obj.status.health.status
+                    if obj.status.health.message ~= nil then
+                      hs.message = obj.status.health.message
+                    end
+                  end
+                end
+                return hs
+              resource.customizations.ignoreDifferences.apps_Deployment: |
+                  jqPathExpressions:
+                    - .spec.template.metadata.annotations."kubectl.kubernetes.io/restartedAt"
+                    - if (.spec.template.metadata.annotations | keys | length) == 0 then .spec.template.metadata.annotations else empty end
+              resource.customizations.ignoreDifferences.apiextensions.k8s.io_CustomResourceDefinition: |
+                  jqPathExpressions:
+                    - if (.metadata.labels | keys | length) == 0 then .metadata.labels else empty end
+                    - if (.metadata.annotations | keys | length) == 0 then .metadata.annotations else empty end
+              resource.customizations.ignoreDifferences.external-secrets.io_ExternalSecret: |
+                  jqPathExpressions:
+                    - .spec.data[].remoteRef.conversionStrategy
+                    - .spec.data[].remoteRef.decodingStrategy
+                    - .spec.data[].remoteRef.metadataPolicy
+                    - .spec.data[].remoteRef.nullBytePolicy
+                    - .spec.dataFrom[].extract.conversionStrategy
+                    - .spec.dataFrom[].extract.decodingStrategy
+                    - .spec.dataFrom[].extract.metadataPolicy
+                    - .spec.dataFrom[].extract.nullBytePolicy
+                    - .spec.dataFrom[].find.conversionStrategy
+                    - .spec.dataFrom[].find.decodingStrategy
+              webhook.maxPayloadSizeMB: 1
+              resourceExclusions: |
+                - apiGroups:
+                  - velero.io
+                  kinds:
+                  - Backup
+                  - Restore
+                - apiGroups:
+                    - kyverno.io
+                  kinds:
+                    - AdmissionReport
+                    - BackgroundScanReport
+                    - ClusterAdmissionReport
+                    - ClusterBackgroundScanReport
+                  clusters:
+                    - '*'
+            rbac:
+              create: true
+              policy.default: role:readonly
+              policy.csv: g, your-github-user, role:admin
+              policy.matchMode: glob
+              scopes: '[preferred_username]'
+          controller:
+            replicas: 2
+            metrics:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                annotations:
+                  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          dex:
+            metrics:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                annotations:
+                  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          redis:
+            ## Prometheus redis-exporter sidecar
+            exporter:
+              # -- Enable Prometheus redis-exporter sidecar
+              enabled: true
+            metrics:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                annotations:
+                  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          server:
+            replicas: 2
+            metrics:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                annotations:
+                  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          repoServer:
+            replicas: 2
+            metrics:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                annotations:
+                  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          applicationSet:
+            replicas: 2
+            metrics:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                annotations:
+                  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          notifications:
+            metrics:
+              enabled: true
+              serviceMonitor:
+                enabled: true
+                annotations:
+                  argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  destination:
+    namespace: argocd
+    server: 'https://kubernetes.default.svc'
+  project: default
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+    syncOptions:
+      - CreateNamespace=true
+  ignoreDifferences:
+  - group: "*"
+    kind: ConfigMap
+    jsonPointers:
+      - /data/url
+      - /data/oidc.config
+    name: argocd-cm
+  - group: "*"
+    kind: ConfigMap
+    jsonPointers:
+      - /data/policy.default
+      - /data/policy.csv
+    name: argocd-rbac-cm
+  - group: "*"
+    kind: ServiceAccount
+    jsonPointers:
+      - /metadata/labels
+    name: argocd-server
+  - kind: CustomResourceDefinition
+    jqPathExpressions:
+      - if (.metadata.labels | keys | length) == 0 then .metadata.labels else empty end
+      - if (.metadata.annotations | keys | length) == 0 then .metadata.annotations else empty end

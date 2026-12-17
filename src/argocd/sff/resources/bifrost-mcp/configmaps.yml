@@ -1,0 +1,63 @@
+# Caddy sidecar in front of each backend that has no caller auth of its own
+# (azure-mcp, kubernetes-mcp-server, markitdown-mcp). The backend binds
+# 127.0.0.1 only, so the sidecar's bearer-token check cannot be skipped
+# through the pod IP. The sidecar rewrites Host to the loopback upstream (the
+# backends' DNS-rebinding checks accept only loopback hosts) and drops the
+# Authorization header before it forwards. flush_interval -1 streams SSE.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-auth-proxy
+  labels:
+    app.kubernetes.io/part-of: bifrost-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "-15"
+data:
+  Caddyfile: |
+    {
+      admin off
+      auto_https off
+      persist_config off
+    }
+
+    :8080 {
+      handle /healthz {
+        respond "ok" 200
+      }
+
+      @authorized header Authorization "Bearer {$MCP_HTTP_TOKEN}"
+      handle @authorized {
+        reverse_proxy {$MCP_UPSTREAM} {
+          header_up Host {upstream_hostport}
+          header_up -Authorization
+          flush_interval -1
+        }
+      }
+
+      handle {
+        respond "Unauthorized" 401
+      }
+    }
+
+# kubernetes-mcp-server v0.1.x reads only a TOML config (the CLI flags are
+# gone). Streamable HTTP at /mcp on 127.0.0.1:8081, behind the sidecar.
+# Default toolsets (core, config), with writes and destructive tools on.
+# The in-cluster ServiceAccount provider is detected automatically.
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcp-kubernetes
+  labels:
+    app.kubernetes.io/part-of: bifrost-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "-15"
+data:
+  config.toml: |
+    port = "8081"
+    bind_address = "127.0.0.1"
+    stateless = true
+    toolsets = ["core", "config"]
+    read_only = false
+    disable_destructive = false

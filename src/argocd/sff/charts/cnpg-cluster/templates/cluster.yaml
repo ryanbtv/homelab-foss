@@ -1,0 +1,67 @@
+{{- $clusterName := include "cnpg.clusterName" . }}
+{{- $objectStore := include "cnpg.objectStoreName" . }}
+{{- with .Values.cluster }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $clusterName }}
+  {{- include "cnpg.namespace" $ }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-15" # Run before app, but after secrets
+    {{- if .skipEmptyWalArchiveCheck }}
+    cnpg.io/skipEmptyWalArchiveCheck: enabled
+    {{- end }}
+spec:
+  imageName: {{ .imageName }}
+  instances: {{ .instances }}
+  {{- with .monitoring }}
+  monitoring:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  storage:
+    {{- toYaml .storage | nindent 4 }}
+  {{- with $.Values.roles }}
+  managed:
+    roles:
+      {{- range . }}
+      {{- $role := dict "ensure" "present" "login" true "superuser" true }}
+      {{- range $k, $v := . }}
+      {{- if ne $k "passwordGenerator" }}
+      {{- $_ := set $role $k $v }}
+      {{- end }}
+      {{- end }}
+      {{- $_ := set $role "passwordSecret" (dict "name" (printf "pgo-%s-user" .name)) }}
+      - {{ toYaml $role | nindent 8 | trim }}
+      {{- end }}
+  {{- end }}
+  {{- with .postgresql }}
+  postgresql:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- if $.Values.recovery.enabled }}
+  bootstrap:
+    recovery: # Restore from S3 on initialization
+      source: {{ $objectStore }}
+      {{- with $.Values.recovery.recoveryTarget }}
+      recoveryTarget:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- else if .bootstrap }}
+  bootstrap:
+    {{- toYaml .bootstrap | nindent 4 }}
+  {{- end }}
+  {{- if $.Values.backup.enabled }}
+  plugins: # Backup to S3
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        {{- include "cnpg.barmanParameters" $ | nindent 8 }}
+  externalClusters:
+    - name: {{ $objectStore }} # S3 Backup Info
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          {{- include "cnpg.barmanRecoveryParameters" $ | nindent 10 }}
+  {{- end }}
+{{- end }}

@@ -1,0 +1,9 @@
+---
+apiVersion: metallb.io/v1beta1
+kind: BGPAdvertisement
+metadata:
+  name: services-advertisement
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+    - services-pool

@@ -1,0 +1,26 @@
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: argocd
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - match: Host(`cd.sff.k8s.example.com`)
+      kind: Rule
+      priority: 10
+      services:
+        - name: argocd-server
+          port: https
+    - match: Host(`cd.sff.k8s.example.com`) && Header(`Content-Type`, `application/grpc`)
+      kind: Rule
+      priority: 11
+      services:
+        - name: argocd-server
+          port: http
+          scheme: h2c
+  tls: {}

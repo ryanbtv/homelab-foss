@@ -1,0 +1,35 @@
+# kubernetes-mcp-server runs as this ServiceAccount. The agent that uses it
+# reads and writes any resource (writes stay behind an approval prompt in the
+# client), so the account has cluster-admin. Bind the built-in `view`
+# ClusterRole instead for a read-only agent. Only the auth-proxy sidecar on
+# :8080 reaches the server, and it needs the bifrost-mcp-http-token bearer
+# token.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-kubernetes
+  labels:
+    app.kubernetes.io/name: mcp-kubernetes
+    app.kubernetes.io/part-of: bifrost-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "-15"
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: bifrost-mcp-kubernetes
+  labels:
+    app.kubernetes.io/name: mcp-kubernetes
+    app.kubernetes.io/part-of: bifrost-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "-15"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-admin
+subjects:
+  - kind: ServiceAccount
+    name: mcp-kubernetes
+    namespace: bifrost

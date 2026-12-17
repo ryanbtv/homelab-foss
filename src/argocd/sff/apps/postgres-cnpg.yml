@@ -1,0 +1,41 @@
+# CloudNativePG operator plus the Barman Cloud plugin (resources/postgres-cnpg).
+# Each app then gets its own Postgres cluster from charts/cnpg-cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: postgres-cnpg
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10" # Depends on cert-manager (plugin certificates)
+    argocd.argoproj.io/manifest-generate-paths: .
+spec:
+  sources:
+    - repoURL: https://github.com/example/homelab
+      path: src/argocd/sff/resources/postgres-cnpg
+      targetRevision: main
+    - repoURL: https://cloudnative-pg.github.io/charts
+      chart: cloudnative-pg
+      targetRevision: 0.28.3
+      helm:
+        releaseName: postgres-cnpg
+        valuesObject:
+          monitoring:
+            podMonitorEnabled: true
+          replicaCount: 2
+  destination:
+    namespace: cnpg-system # Required for Barman
+    server: 'https://kubernetes.default.svc'
+  project: default
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 5s
+        maxDuration: 5m0s
+        factor: 2
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true # Due to CRD annotation 'too long' error

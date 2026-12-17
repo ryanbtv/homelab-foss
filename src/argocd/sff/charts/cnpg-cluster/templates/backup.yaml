@@ -1,0 +1,47 @@
+{{- if .Values.backup.enabled }}
+{{- $clusterName := include "cnpg.clusterName" . }}
+{{- with .Values.backup }}
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: {{ include "cnpg.objectStoreName" $ }}
+  {{- include "cnpg.namespace" $ }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-15" # Run before app, but after secrets
+spec:
+  configuration:
+    destinationPath: {{ .destinationPath }}
+    endpointURL: {{ .endpointURL }}
+    s3Credentials:
+      accessKeyId:
+        name: pgo-s3-creds
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: pgo-s3-creds
+        key: ACCESS_SECRET_KEY
+    data:
+      compression: bzip2
+    wal:
+      compression: bzip2
+  retentionPolicy: {{ .retentionPolicy | quote }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $clusterName }}-backup
+  {{- include "cnpg.namespace" $ }}
+spec:
+  cluster:
+    name: {{ $clusterName }}
+  schedule: {{ .schedule | quote }}
+  backupOwnerReference: cluster
+  method: plugin
+  target: primary
+  {{- with .scheduledBackupExtraSpec }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+{{- end }}
+{{- end }}

@@ -1,0 +1,30 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: prometheus-crds
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0" # CRDs must be installed first
+    argocd.argoproj.io/manifest-generate-paths: .
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  sources:
+    - repoURL: ghcr.io/prometheus-community/charts
+      chart: prometheus-operator-crds
+      targetRevision: 25.0.1
+      helm:
+        releaseName: prometheus-operator-crds
+        valuesObject:
+          crds:
+  destination:
+    namespace: prometheus
+    server: "https://kubernetes.default.svc"
+  project: default
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+    syncOptions:
+      - ServerSideApply=true

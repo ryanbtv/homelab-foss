@@ -1,0 +1,17 @@
+# TEMPLATE. Needed only if your fork of this repo is private. Do not commit a
+# filled-in copy. Use a fine-grained, read-only token (Contents: read) scoped
+# to the one repository.
+#
+#   kubectl apply -f argocd-repo.yml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: homelab-repo
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: repository
+stringData:
+  type: git
+  url: https://github.com/example/homelab
+  username: git
+  password: REPLACE-ME

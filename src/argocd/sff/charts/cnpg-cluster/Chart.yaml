@@ -1,0 +1,7 @@
+apiVersion: v2
+name: cnpg-cluster
+description: >-
+  One CloudNativePG Cluster per app, with its roles, databases, ExternalSecret
+  credentials, Barman Cloud ObjectStore, and ScheduledBackup.
+type: application
+version: 0.1.0

@@ -1,0 +1,28 @@
+name: bifrost
+roles:
+  - name: bifrost
+databases:
+  - name: bifrost
+    owner: bifrost
+backup:
+  # Barman serverName: the folder under destinationPath for this cluster. Archive
+  # and recovery must name the same serverName; the recovery source defaults to
+  # the Cluster name (bifrost-cnpg), not to the archive's.
+  #
+  # Bump it (bifrost-cnpg-v2, -v3, ...) whenever you rebuild the cluster with
+  # initdb instead of recovery. With skipEmptyWalArchiveCheck on, a fresh
+  # database system would otherwise write its WAL over the old system's
+  # segments in the same path, and that archive becomes unusable.
+  serverName: bifrost-cnpg
+  schedule: "0 0 0 * * *" # Daily base backup at 00:00 UTC; WAL archiving covers PITR between backups
+recovery:
+  # First install: there is nothing in S3 to restore from, so the cluster is
+  # created with initdb. Keep this matching how the LIVE Cluster was created:
+  # the CNPG webhook rejects any spec.bootstrap change on a live Cluster.
+  #
+  # Disaster recovery: once base backups exist, set this to true in the same
+  # change that rebuilds the Cluster (after you delete it). The new Cluster
+  # restores the latest base backup plus all archived WAL from
+  # backup.serverName. Set recovery.serverName to the old path and bump
+  # backup.serverName if the rebuilt cluster should archive somewhere fresh.
+  enabled: false

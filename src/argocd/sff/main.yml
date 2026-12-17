@@ -1,0 +1,29 @@
+# Root "app of apps". Apply this once by hand after Argo CD is installed
+# (README.md, "Get started"). It syncs every Application in apps/, and from
+# then on git is the only way anything changes in the cluster.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cluster-apps
+  namespace: argocd
+spec:
+  source:
+    path: src/argocd/sff/apps
+    repoURL: https://github.com/example/homelab
+    targetRevision: main
+  destination:
+    namespace: argocd
+    server: 'https://kubernetes.default.svc'
+  project: default
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 10
+      backoff:
+        duration: 5s
+        maxDuration: 5m0s
+        factor: 2
+    syncOptions:
+      - CreateNamespace=true

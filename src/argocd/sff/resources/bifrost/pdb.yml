@@ -1,0 +1,19 @@
+# Deliberate deviation: hand-written apps in this repo carry no PDB. Bifrost
+# runs three replicas for availability, and the chart renders its own PDB only
+# with bifrost.cluster.enabled (enterprise clustering), so the budget lives
+# here. It keeps two pods serving through a node drain. The selector matches
+# the chart's server pods (bifrost.serverSelectorLabels).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bifrost
+  labels:
+    app.kubernetes.io/name: bifrost
+    app.kubernetes.io/instance: bifrost
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bifrost
+      app.kubernetes.io/instance: bifrost
+      app.kubernetes.io/component: server

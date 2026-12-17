@@ -1,0 +1,61 @@
+# In-cluster only, no ingress. Bifrost is the only intended caller; each port
+# needs the bifrost-mcp-http-token bearer token.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-azure
+  labels:
+    app.kubernetes.io/name: mcp-azure
+    app.kubernetes.io/part-of: bifrost-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mcp-azure
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: http
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-kubernetes
+  labels:
+    app.kubernetes.io/name: mcp-kubernetes
+    app.kubernetes.io/part-of: bifrost-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mcp-kubernetes
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: http
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-markitdown
+  labels:
+    app.kubernetes.io/name: mcp-markitdown
+    app.kubernetes.io/part-of: bifrost-mcp
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: mcp-markitdown
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8080
+      targetPort: http

@@ -1,0 +1,24 @@
+---
+# Bifrost telemetry plugin: Prometheus metrics on the main HTTP port. A
+# Prometheus Operator ServiceMonitor (CRDs from apps/prometheus-crds.yml), so
+# any compatible scraper picks it up: Prometheus Operator, the
+# VictoriaMetrics operator (it converts ServiceMonitors), or Grafana Alloy.
+# /metrics is in Bifrost's whitelistedRoutes, so the scrape needs no
+# credentials.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: bifrost
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  jobLabel: app.kubernetes.io/name
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bifrost
+      app.kubernetes.io/instance: bifrost
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

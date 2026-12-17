@@ -1,0 +1,14 @@
+---
+# The upstream router that learns the LoadBalancer IPs over BGP. Use private
+# ASNs (64512-65534) for a home network. If your router cannot speak BGP, swap
+# BGPAdvertisement for an L2Advertisement and drop this peer.
+apiVersion: metallb.io/v1beta2
+kind: BGPPeer
+metadata:
+  name: router02
+  namespace: metallb-system
+spec:
+  myASN: 64512
+  peerASN: 64513
+  peerAddress: 192.0.2.2
+  bfdProfile: bfdprofile
